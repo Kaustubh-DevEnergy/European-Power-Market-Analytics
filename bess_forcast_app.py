@@ -1,5 +1,5 @@
 # ═══════════════════════════════════════════════════════════════════════════════
-#  BELECTRIC DEMO — Multi-Market BESS Optimizer + Rolling XGBoost Forecast
+#  Multi-Market BESS Optimizer + Rolling XGBoost Forecast
 #  Streamlit App | Pyomo MILP | XGBoost | DA Arbitrage + FCR + aFRR + Peak Shaving
 #  Author: Kaustubh Jagtap
 # ═══════════════════════════════════════════════════════════════════════════════
