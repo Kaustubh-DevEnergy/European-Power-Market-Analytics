@@ -1,5 +1,5 @@
 # ═══════════════════════════════════════════════════════════════════════════════
-#  BELECTRIC DEMO — Interactive Multi-Market BESS Optimizer
+#  Interactive Multi-Market BESS Optimizer
 #  Streamlit App | Pyomo MILP | DA Arbitrage + FCR + aFRR + Peak Shaving
 #  Author: Kaustubh Jagtap
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -23,7 +23,7 @@ warnings.filterwarnings("ignore")
 
 # ─── PAGE CONFIG ──────────────────────────────────────────────────────────────
 st.set_page_config(
-    page_title="BELECTRIC BESS Optimizer",
+    page_title="BESS Optimizer",
     page_icon="🔋",
     layout="wide"
 )
