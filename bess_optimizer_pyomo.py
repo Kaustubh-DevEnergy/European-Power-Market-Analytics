@@ -245,7 +245,7 @@ fig1.update_layout(
            "<span style='font-size:16px;font-weight:normal;'>"
            "500kWh/100kW | FCR+aFRR Reserved | EPEX DA 2024</span>"},
     barmode="overlay",
-    legend=dict(orientation="h", yanchor="bottom", y=1.05, xanchor="center", x=0.5),
+    legend=dict(orientation="h", yanchor="top", y=-0.2, xanchor="center", x=0.5),
     yaxis=dict(title_text="BESS Power (kW)"),
     yaxis2=dict(title_text="Price (€/MWh)", overlaying="y",
                 side="right", showgrid=False),
@@ -272,7 +272,7 @@ fig2.update_layout(
            f"({100*(peak_before-peak_after)/peak_before:.0f}%) Jan 1-7<br>"
            "<span style='font-size:16px;font-weight:normal;'>"
            f"Behind-the-Meter C&I | €{peak_sav_w:.0f}/week Demand Charge Savings</span>"},
-    legend=dict(orientation="h", yanchor="bottom", y=1.05, xanchor="center", x=0.5),
+    legend=dict(orientation="h", yanchor="top", y=-0.2, xanchor="center", x=0.5),
 )
 fig2.update_xaxes(title_text="Time")
 fig2.update_yaxes(title_text="Load (kW)")
@@ -294,7 +294,7 @@ fig3.update_layout(
     title={"text": f"Value Stack: €{net_w*52:,.0f}/yr | 500kWh BESS (2024 DE)<br>"
            "<span style='font-size:16px;font-weight:normal;'>"
            "DA Arbitrage + FCR + aFRR + Peak Shaving | Front & Back of Meter</span>"},
-    legend=dict(orientation="h", yanchor="bottom", y=1.05, xanchor="center", x=0.5),
+    legend=dict(orientation="h", yanchor="top", y=-0.2, xanchor="center", x=0.5),
 )
 fig3.update_xaxes(title_text="Revenue Stream")
 fig3.update_yaxes(title_text="Annual Revenue (€)")

@@ -1,5 +1,5 @@
 # ═══════════════════════════════════════════════════════════════════════════════
-#  Multi-Market BESS Optimizer + Rolling XGBoost Forecast
+#  Multi-Market BESS Optimizer + Day-Ahead XGBoost Forecast
 #  Streamlit App | Pyomo MILP | XGBoost | DA Arbitrage + FCR + aFRR + Peak Shaving
 #  Author: Kaustubh Jagtap
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -8,9 +8,11 @@
 #    pip install streamlit pyomo highspy pandas numpy plotly xgboost scikit-learn
 #
 #  RUN:
-#    streamlit run bess_forecast_app.py
+#    streamlit run bess_forcast_app.py
 #
 # ═══════════════════════════════════════════════════════════════════════════════
+
+from pathlib import Path
 
 import streamlit as st
 import pandas as pd
@@ -31,38 +33,45 @@ st.set_page_config(
     layout="wide"
 )
 
-st.title("🔋 Multi-Market BESS Optimizer + Rolling Forecast")
+st.title("🔋 Multi-Market BESS Optimizer + Day-Ahead Forecast")
 st.markdown(
-    "**MILP optimization** + **XGBoost 15-min rolling forecast** | "
+    "**MILP optimization** + **XGBoost day-ahead forecast** | "
     "DA Arbitrage · FCR · aFRR · Peak Shaving | Real 2024 German market data"
 )
 st.divider()
 
 # ─── DATA PATH ────────────────────────────────────────────────────────────────
-DATA_PATH = r"C:\Users\kaust\Utility_Project\Data\Clean_data\master_2024.csv"
+DATA_PATH = Path(__file__).parent / "Data" / "Clean_data" / "master_2024.csv"
 
 @st.cache_data
 def load_master_data(path):
     df = pd.read_csv(path, parse_dates=["time"]).set_index("time")
     df["cw"] = df.index.isocalendar().week.astype(int)
+    # 30-31 Dec 2024 belong to ISO week 1 of 2025, so keep them out of week 1
+    df.loc[(df.index.month == 12) & (df["cw"] == 1), "cw"] = 53
     return df
 
 # ═══════════════════════════════════════════════════════════════════════════════
 #  FORECASTING FUNCTIONS
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# Shortest lag each series may use, in 15-min steps.
+# Price: day-ahead prices for the previous day are already public (1 day).
+# Load:  the previous day is not complete when day-ahead bids are due (2 days).
+MIN_LAG = {"da_price_de_eur_mwh": 96, "total_load_kw": 192}
+
+
 def build_features(df, col):
-    """Build lag + calendar features for XGBoost."""
+    """Lag + calendar features that are all known at day-ahead bidding time."""
+    k = MIN_LAG[col]
     f = pd.DataFrame(index=df.index)
-    for lag in [1, 2, 4, 8, 12, 96, 192, 336, 672]:
+    for lag in sorted({k, k + 96, 672}):
         f[f"lag_{lag}"] = df[col].shift(lag)
-    f["roll_mean_4"]  = df[col].shift(1).rolling(4).mean()
-    f["roll_std_4"]   = df[col].shift(1).rolling(4).std()
-    f["roll_mean_96"] = df[col].shift(1).rolling(96).mean()
+    f["roll_mean_96"] = df[col].shift(k).rolling(96).mean()
+    f["roll_std_96"]  = df[col].shift(k).rolling(96).std()
     f["hour"]    = df.index.hour
     f["minute"]  = df.index.minute / 60
     f["dow"]     = df.index.dayofweek
-    f["week"]    = df.index.isocalendar().week.astype(int)
     f["sin_h"]   = np.sin(2 * np.pi * df.index.hour / 24)
     f["cos_h"]   = np.cos(2 * np.pi * df.index.hour / 24)
     f["sin_dow"] = np.sin(2 * np.pi * df.index.dayofweek / 7)
@@ -95,93 +104,23 @@ def train_forecasters(data_hash, df_train_price, df_train_load):
     return model_p, model_l, list(X_p.columns), list(X_l.columns)
 
 
-def rolling_forecast(df_all, df_week, model_p, model_l, feat_cols_p, feat_cols_l):
+def day_ahead_forecast(df_all, df_week, model_p, model_l, feat_cols_p, feat_cols_l):
     """
-    1-step-ahead rolling forecast for every 15-min slot in df_week.
-    Uses REAL past values (not predicted) → true rolling evaluation.
+    Day-ahead forecast for every 15-min slot in df_week.
+    The models are trained on earlier weeks only, and each slot uses only
+    values that were known when day-ahead bids were due.
     """
-    price_col = "da_price_de_eur_mwh"
-    load_col  = "total_load_kw"
-    pred_prices, pred_loads = [], []
-    max_lag = 672
-
-    for i, ts in enumerate(df_week.index):
-        window_end   = df_all.index.get_loc(ts)
-        window_start = max(0, window_end - max_lag - 200)
-        local_df_p   = df_all[[price_col]].iloc[window_start:window_end]
-        local_df_l   = df_all[[load_col]].iloc[window_start:window_end]
-
-        feat_p = build_features(local_df_p, price_col)
-        feat_l = build_features(local_df_l, load_col)
-
-        if len(feat_p) == 0 or len(feat_l) == 0:
-            pred_prices.append(float(df_week[price_col].iloc[i]))
-            pred_loads.append(float(df_week[load_col].iloc[i]))
-            continue
-
-        row_p = feat_p.drop(columns="target").iloc[[-1]][feat_cols_p]
-        row_l = feat_l.drop(columns="target").iloc[[-1]][feat_cols_l]
-
-        pred_prices.append(float(model_p.predict(row_p)[0]))
-        pred_loads.append(float(model_l.predict(row_l)[0]))
-
-    return np.array(pred_prices), np.array(pred_loads)
+    feat_p = build_features(df_all, "da_price_de_eur_mwh").loc[df_week.index, feat_cols_p]
+    feat_l = build_features(df_all, "total_load_kw").loc[df_week.index, feat_cols_l]
+    return model_p.predict(feat_p).astype(float), model_l.predict(feat_l).astype(float)
 
 
 def compute_metrics(actual, predicted, label):
     mae  = mean_absolute_error(actual, predicted)
     rmse = np.sqrt(mean_squared_error(actual, predicted))
-    mape = np.mean(np.abs((actual - predicted) / (np.abs(actual) + 1e-6))) * 100
-    return {"Series": label, "MAE": round(mae,2), "RMSE": round(rmse,2), "MAPE (%)": round(mape,1)}
-
-# ═══════════════════════════════════════════════════════════════════════════════
-#  GREEDY FORECAST-BASED DISPATCHER
-# ═══════════════════════════════════════════════════════════════════════════════
-
-def greedy_dispatch(predicted_prices, predicted_load,
-                    bess_cap, P_AVAIL, eta_ch, eta_dis,
-                    fcr_soc_lo, fcr_soc_hi, soc_init, dt):
-    """
-    Greedy dispatcher using only forecast info (no future look-ahead).
-    Charge in bottom tercile, discharge in top tercile.
-    Also discharges to shave demand peaks above 75th percentile.
-    """
-    T = len(predicted_prices)
-    SoC    = np.zeros(T);  SoC[0] = soc_init * bess_cap
-    P_ch   = np.zeros(T)
-    P_dis  = np.zeros(T)
-    soc_min = fcr_soc_lo * bess_cap
-    soc_max = fcr_soc_hi * bess_cap
-    p33  = np.percentile(predicted_prices, 33)
-    p67  = np.percentile(predicted_prices, 67)
-    peak_thresh = np.percentile(predicted_load, 75)
-
-    for t in range(T - 1):
-        soc = SoC[t]
-        p   = predicted_prices[t]
-        ld  = predicted_load[t]
-
-        if ld > peak_thresh and soc > soc_min + P_AVAIL * dt / eta_dis:
-            dis = min(P_AVAIL, (soc - soc_min) / (dt / eta_dis))
-            P_dis[t] = dis
-            SoC[t+1] = soc - dis * dt / eta_dis
-
-        elif p < p33 and soc < soc_max - P_AVAIL * eta_ch * dt:
-            ch = min(P_AVAIL, (soc_max - soc) / (eta_ch * dt))
-            P_ch[t]  = ch
-            SoC[t+1] = soc + ch * eta_ch * dt
-
-        elif p > p67 and soc > soc_min + P_AVAIL * dt / eta_dis:
-            dis = min(P_AVAIL, (soc - soc_min) / (dt / eta_dis))
-            P_dis[t] = dis
-            SoC[t+1] = soc - dis * dt / eta_dis
-
-        else:
-            SoC[t+1] = soc
-
-        SoC[t+1] = np.clip(SoC[t+1], soc_min, soc_max)
-
-    return P_ch, P_dis, SoC
+    # WAPE instead of MAPE, because prices can be zero or negative
+    wape = np.sum(np.abs(actual - predicted)) / np.sum(np.abs(actual)) * 100
+    return {"Series": label, "MAE": round(mae,2), "RMSE": round(rmse,2), "WAPE (%)": round(wape,1)}
 
 # ═══════════════════════════════════════════════════════════════════════════════
 #  MILP OPTIMIZER
@@ -191,7 +130,8 @@ def run_optimizer(T, dt, da_prices, load_kw,
                   bess_cap, bess_pwr, P_AVAIL,
                   eta_ch, eta_dis, fcr_soc_lo, fcr_soc_hi, soc_init,
                   demand_rate, degrad_cost, fcr_cap_fee, afrr_cap_fee,
-                  fcr_pwr, afrr_pwr):
+                  fcr_pwr, afrr_pwr, peak_so_far=0.0):
+    """Solve one MILP. peak_so_far is the peak already reached earlier in the period."""
     m   = pyo.ConcreteModel()
     m.T = pyo.Set(initialize=range(T))
     m.price  = pyo.Param(m.T, initialize={t: float(da_prices[t]) for t in range(T)})
@@ -201,18 +141,20 @@ def run_optimizer(T, dt, da_prices, load_kw,
     m.SoC    = pyo.Var(m.T, domain=pyo.NonNegativeReals,
                        bounds=(fcr_soc_lo * bess_cap, fcr_soc_hi * bess_cap))
     m.u      = pyo.Var(m.T, domain=pyo.Binary)
-    m.peak   = pyo.Var(domain=pyo.NonNegativeReals)
+    m.peak   = pyo.Var(domain=pyo.NonNegativeReals, bounds=(peak_so_far, None))
 
     def obj_rule(m):
         da  = sum(m.price[t]*(m.P_dis[t]-m.P_ch[t])*dt/1000 for t in m.T)
         ps  = (max(load_kw) - m.peak) * demand_rate / 4.33
         cap = fcr_cap_fee * fcr_pwr + afrr_cap_fee * afrr_pwr
-        deg = sum(degrad_cost*(m.P_ch[t]+m.P_dis[t])*dt/1000 for t in m.T)
+        deg = sum(degrad_cost*(m.P_ch[t]+m.P_dis[t])*dt for t in m.T)
         return da + ps + cap - deg
     m.obj = pyo.Objective(rule=obj_rule, sense=pyo.maximize)
 
     m.init_soc  = pyo.Constraint(expr=m.SoC[0]   == soc_init * bess_cap)
     m.final_soc = pyo.Constraint(expr=m.SoC[T-1] == soc_init * bess_cap)
+    # No power in the last step, because no later SoC would record it
+    m.last_step = pyo.Constraint(expr=m.P_ch[T-1] + m.P_dis[T-1] == 0)
 
     def soc_dyn(m, t):
         if t == 0: return pyo.Constraint.Skip
@@ -224,7 +166,7 @@ def run_optimizer(T, dt, da_prices, load_kw,
     m.ch_bin   = pyo.Constraint(m.T, rule=ch_bin)
     m.dis_bin  = pyo.Constraint(m.T, rule=dis_bin)
 
-    def peak_con(m, t): return m.peak >= m.demand[t] - m.P_dis[t]
+    def peak_con(m, t): return m.peak >= m.demand[t] - m.P_dis[t] + m.P_ch[t]
     m.peak_con = pyo.Constraint(m.T, rule=peak_con)
 
     results = SolverFactory("highs").solve(m, tee=False)
@@ -234,17 +176,33 @@ def run_optimizer(T, dt, da_prices, load_kw,
     return P_ch_v, P_dis_v, SoC_v, str(results.solver.termination_condition)
 
 
+def forecast_dispatch(pred_prices, pred_loads, load_kw, dt, *params):
+    """
+    Plan each day with the MILP, using only that day's forecast.
+    After each day, the actual peak reached so far is passed on to the next day.
+    """
+    P_ch, P_dis, SoC, peak_so_far = [], [], [], 0.0
+    for d in range(0, len(pred_prices), 96):
+        day = slice(d, d + 96)
+        ch, dis, soc, _ = run_optimizer(
+            len(pred_prices[day]), dt, pred_prices[day], pred_loads[day],
+            *params, peak_so_far=peak_so_far)
+        peak_so_far = max(peak_so_far, float((load_kw[day] - dis + ch).max()))
+        P_ch.append(ch); P_dis.append(dis); SoC.append(soc)
+    return np.concatenate(P_ch), np.concatenate(P_dis), np.concatenate(SoC)
+
+
 def calc_revenue(da_prices, load_kw, P_ch, P_dis,
                  dt, demand_rate, degrad_cost,
                  fcr_cap_fee, afrr_cap_fee, fcr_pwr, afrr_pwr):
     T        = len(da_prices)
-    net_load = load_kw - P_dis
+    net_load = load_kw - P_dis + P_ch
     da_rev   = float(sum(da_prices[t]*(P_dis[t]-P_ch[t])*dt/1000 for t in range(T)))
     peak_b   = float(load_kw.max())
     peak_a   = float(net_load.max())
     ps_rev   = (peak_b - peak_a) * demand_rate / 4.33
     cap_rev  = fcr_cap_fee * fcr_pwr + afrr_cap_fee * afrr_pwr
-    degrad   = float(sum(degrad_cost*(P_ch[t]+P_dis[t])*dt/1000 for t in range(T)))
+    degrad   = float(sum(degrad_cost*(P_ch[t]+P_dis[t])*dt for t in range(T)))
     net      = da_rev + ps_rev + cap_rev - degrad
     return {
         "da_rev": da_rev, "ps_rev": ps_rev,
@@ -259,8 +217,8 @@ with st.sidebar:
     st.header("⚙️ Parameters")
 
     st.subheader("📅 Time Period")
-    cw = st.slider("Calendar Week (2024)", min_value=2, max_value=52, value=21,
-                   help="CW 2+ required (needs prior weeks for training)")
+    cw = st.slider("Calendar Week (2024)", min_value=3, max_value=52, value=21,
+                   help="CW 3+ required (the model needs two prior weeks)")
 
     st.subheader("🔋 Battery")
     bess_cap  = st.slider("Capacity (kWh)",          100,  2000, 700,  step=50)
@@ -291,13 +249,13 @@ except Exception as e:
     st.stop()
 
 df_week  = df_all[df_all["cw"] == cw].copy()
-df_train = df_all[df_all["cw"] <  cw].copy()
+df_train = df_all[df_all.index < df_week.index[0]].copy()
 
 if len(df_week) == 0:
     st.warning(f"No data for CW {cw}.")
     st.stop()
-if len(df_train) < 672:
-    st.warning("Need at least 1 prior week of data. Select CW ≥ 2.")
+if len(df_train) < 2 * 672:
+    st.warning("Need at least 2 prior weeks of data. Select CW ≥ 3.")
     st.stop()
 
 T         = len(df_week)
@@ -348,23 +306,25 @@ if run_btn:
         )
     st.success(f"✅ [2/3] XGBoost trained on {cw-1} weeks")
 
-    # STEP 3: Rolling forecast
-    with st.spinner(f"🔮 [3/3] Running 15-min rolling forecast for CW {cw}..."):
-        pred_prices, pred_loads = rolling_forecast(
+    # STEP 3: Day-ahead forecast
+    with st.spinner(f"🔮 [3/3] Running day-ahead forecast for CW {cw}..."):
+        pred_prices, pred_loads = day_ahead_forecast(
             df_all, df_week, model_p, model_l, feat_cols_p, feat_cols_l
         )
     pred_loads = np.clip(pred_loads, 0, None)
 
-    # STEP 4: Greedy dispatch
-    P_ch_fc, P_dis_fc, SoC_fc = greedy_dispatch(
-        pred_prices, pred_loads,
-        bess_cap, P_AVAIL, eta_ch, eta_dis,
-        fcr_soc_lo, fcr_soc_hi, soc_init, dt
+    # STEP 4: Day-by-day MILP on the forecast
+    P_ch_fc, P_dis_fc, SoC_fc = forecast_dispatch(
+        pred_prices, pred_loads, load_kw, dt,
+        bess_cap, bess_pwr, P_AVAIL,
+        eta_ch, eta_dis, fcr_soc_lo, fcr_soc_hi, soc_init,
+        demand_rate, degrad_cost, fcr_cap_fee, afrr_cap_fee,
+        fcr_pwr, afrr_pwr
     )
     rev_fc = calc_revenue(da_prices, load_kw, P_ch_fc, P_dis_fc,
                           dt, demand_rate, degrad_cost,
                           fcr_cap_fee, afrr_cap_fee, fcr_pwr, afrr_pwr)
-    st.success("✅ [3/3] Rolling forecast + greedy dispatch complete!")
+    st.success("✅ [3/3] Day-ahead forecast + MILP dispatch complete!")
 
     # Metrics
     m_price    = compute_metrics(da_prices, pred_prices, "DA Price (€/MWh)")
@@ -375,7 +335,7 @@ if run_btn:
     st.divider()
 
     # ── KPI CARDS ─────────────────────────────────────────────────────────────
-    st.subheader("📊 Results: Perfect Foresight vs Rolling Forecast")
+    st.subheader("📊 Results: Perfect Foresight vs Day-Ahead Forecast")
     col_h1, col_h2 = st.columns(2)
 
     with col_h1:
@@ -388,7 +348,7 @@ if run_btn:
         k4.metric("⚠️ Degradation", f"-€{rev_opt['degrad']:,.2f}")
 
     with col_h2:
-        st.markdown("#### 🔮 XGBoost Rolling Forecast (Greedy)")
+        st.markdown("#### 🔮 XGBoost Day-Ahead Forecast (MILP)")
         k5, k6, k7, k8 = st.columns(4)
         k5.metric("💰 Net Revenue",  f"€{rev_fc['net']:,.0f}",
                   f"{efficiency:.0f}% of optimal")
@@ -418,7 +378,7 @@ if run_btn:
     with tab1:
         fig1 = make_subplots(
             rows=2, cols=1, shared_xaxes=True,
-            subplot_titles=("Perfect Foresight (MILP)", "Forecast-Based Greedy Dispatch"),
+            subplot_titles=("Perfect Foresight (MILP)", "Forecast-Based Dispatch (daily MILP)"),
             vertical_spacing=0.12
         )
         for row, pch, pdis in [(1, P_ch_opt, P_dis_opt), (2, P_ch_fc, P_dis_fc)]:
@@ -441,10 +401,10 @@ if run_btn:
         fig2 = go.Figure()
         fig2.add_trace(go.Scatter(x=times, y=load_kw,
             name="Original Load", line=dict(width=1.5, color="#e74c3c")))
-        fig2.add_trace(go.Scatter(x=times, y=load_kw - P_dis_opt,
+        fig2.add_trace(go.Scatter(x=times, y=load_kw - P_dis_opt + P_ch_opt,
             name="After MILP", line=dict(width=2, color="#2ecc71"),
             fill="tonexty", fillcolor="rgba(46,204,113,0.1)"))
-        fig2.add_trace(go.Scatter(x=times, y=load_kw - P_dis_fc,
+        fig2.add_trace(go.Scatter(x=times, y=load_kw - P_dis_fc + P_ch_fc,
             name="After Forecast", line=dict(width=2, color="#f39c12", dash="dash")))
         fig2.add_hline(y=rev_opt["peak_before"], line_dash="dot",
             annotation_text=f"Original: {rev_opt['peak_before']:.0f} kW")
@@ -484,7 +444,7 @@ if run_btn:
         fig4 = go.Figure()
         fig4.add_trace(go.Bar(name="Perfect Foresight (MILP)", x=labels, y=vals_o,
             text=[f"€{v:,.0f}" for v in vals_o], textposition="outside"))
-        fig4.add_trace(go.Bar(name="Forecast Greedy", x=labels, y=vals_f,
+        fig4.add_trace(go.Bar(name="Forecast-Based MILP", x=labels, y=vals_f,
             text=[f"€{v:,.0f}" for v in vals_f], textposition="outside"))
         fig4.update_layout(title=f"Weekly Value Stack — CW {cw}", barmode="group",
                            height=470, legend=dict(orientation="h", y=1.05))
@@ -501,9 +461,9 @@ if run_btn:
             rows=2, cols=1, shared_xaxes=True,
             subplot_titles=(
                 f"DA Price — Actual vs Forecast  (MAE={m_price['MAE']:.1f} €/MWh, "
-                f"MAPE={m_price['MAPE (%)']:.1f}%)",
+                f"WAPE={m_price['WAPE (%)']:.1f}%)",
                 f"Industrial Load — Actual vs Forecast  (MAE={m_load['MAE']:.1f} kW, "
-                f"MAPE={m_load['MAPE (%)']:.1f}%)"
+                f"WAPE={m_load['WAPE (%)']:.1f}%)"
             ),
             vertical_spacing=0.12
         )
@@ -608,7 +568,7 @@ if run_btn:
         st.plotly_chart(fig6b, use_container_width=True)
 
         st.info(
-            f"💡 **Interpretation:** The XGBoost rolling forecast captures "
+            f"💡 **Interpretation:** The XGBoost day-ahead forecast captures "
             f"**{efficiency:.0f}%** of the theoretical maximum revenue. "
             f"The €{info_gap:.0f}/week gap (€{info_gap_yr:,.0f}/year) is the "
             f"*value of perfect information* — the exact economic incentive "

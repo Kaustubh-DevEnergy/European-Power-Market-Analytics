@@ -12,6 +12,8 @@
 #
 # ═══════════════════════════════════════════════════════════════════════════════
 
+from pathlib import Path
+
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -23,7 +25,7 @@ warnings.filterwarnings("ignore")
 
 # ─── PAGE CONFIG ──────────────────────────────────────────────────────────────
 st.set_page_config(
-    page_title=" Multi-Market BESS Optimizer",
+    page_title="Multi-Market BESS Optimizer",
     page_icon="🔋",
     layout="wide"
 )
@@ -37,12 +39,14 @@ st.markdown(
 st.divider()
 
 # ─── DATA PATH ────────────────────────────────────────────────────────────────
-DATA_PATH = r"C:\Users\kaust\Utility_Project\Data\Clean_data\master_2024.csv"
+DATA_PATH = Path(__file__).parent / "Data" / "Clean_data" / "master_2024.csv"
 
 @st.cache_data
 def load_master_data(path):
     df = pd.read_csv(path, parse_dates=["time"]).set_index("time")
     df["cw"] = df.index.isocalendar().week.astype(int)
+    # 30-31 Dec 2024 belong to ISO week 1 of 2025, so keep them out of week 1
+    df.loc[(df.index.month == 12) & (df["cw"] == 1), "cw"] = 53
     return df
 
 # ─── SIDEBAR — CONTROLS ───────────────────────────────────────────────────────
@@ -131,7 +135,7 @@ def run_optimizer(T, dt, da_prices, load_kw,
                           for t in m.T)
         peak_saving = (max(load_kw) - m.peak) * demand_rate / 4.33
         cap_rev     = fcr_cap_fee * fcr_pwr + afrr_cap_fee * afrr_pwr
-        degrad      = sum(degrad_cost * (m.P_ch[t] + m.P_dis[t]) * dt / 1000
+        degrad      = sum(degrad_cost * (m.P_ch[t] + m.P_dis[t]) * dt
                           for t in m.T)
         return da_arb + peak_saving + cap_rev - degrad
 
@@ -142,6 +146,8 @@ def run_optimizer(T, dt, da_prices, load_kw,
 
     # Cyclic: end = start (no energy gaming)
     m.final_soc = pyo.Constraint(expr=m.SoC[T-1] == soc_init * bess_cap)
+    # No power in the last step, because no later SoC would record it
+    m.last_step = pyo.Constraint(expr=m.P_ch[T-1] + m.P_dis[T-1] == 0)
 
     # SoC dynamics
     def soc_dyn(m, t):
@@ -162,7 +168,7 @@ def run_optimizer(T, dt, da_prices, load_kw,
 
     # Linearised peak demand tracking
     def peak_con(m, t):
-        return m.peak >= m.demand[t] - m.P_dis[t]
+        return m.peak >= m.demand[t] - m.P_dis[t] + m.P_ch[t]
     m.peak_con = pyo.Constraint(m.T, rule=peak_con)
 
     # Solve
@@ -195,14 +201,14 @@ if run_btn:
             fcr_pwr, afrr_pwr
         )
 
-    net_load   = load_kw - P_dis_v
+    net_load   = load_kw - P_dis_v + P_ch_v
     da_rev     = float(sum(da_prices[t]*(P_dis_v[t]-P_ch_v[t])*dt/1000 for t in range(T)))
     peak_before= float(load_kw.max())
     peak_after = float(net_load.max())
     peak_sav   = (peak_before - peak_after) * demand_rate / 4.33
     fcr_rev    = fcr_cap_fee  * fcr_pwr
     afrr_rev   = afrr_cap_fee * afrr_pwr
-    degrad     = float(sum(degrad_cost*(P_ch_v[t]+P_dis_v[t])*dt/1000 for t in range(T)))
+    degrad     = float(sum(degrad_cost*(P_ch_v[t]+P_dis_v[t])*dt for t in range(T)))
     net_w      = da_rev + peak_sav + fcr_rev + afrr_rev - degrad
 
     st.success(f"✅ Solver: {status}  |  CW {cw}")

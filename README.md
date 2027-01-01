@@ -1,93 +1,75 @@
 # European Power Market Analytics & BESS Optimization Suite
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-App-red.svg)](https://streamlit.io/)
-[![Pyomo](https://img.shields.io/badge/Pyomo-Optimization-orange.svg)](http://www.pyomo.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-
-A production-grade energy analytics and multi-market optimization platform for **Battery Energy Storage Systems (BESS)** and **Utility-Scale Hybrid Solar + Storage** in the European power market (focusing on Germany/Luxembourg DE/LU 2024). 
+How much can a battery earn in the German power market, and how much of that survives when prices and load have to be forecast? This project answers both questions with a mixed-integer optimizer, an XGBoost day-ahead forecast and 2024 market data for Germany/Luxembourg.
 
 Developed by **Kaustubh Jagtap** (TH Ingolstadt).
 
----
+![Peak shaving result](output/chart2_peak_shaving.png)
 
-## 🚀 Core Applications & Scripts
+## Example result
 
-The project includes four main Python execution modules for interactive analytics, machine learning forecasting, and mathematical optimization:
+500 kWh / 100 kW battery at an industrial site, 1-7 January 2024, perfect foresight:
 
-1. **`utilityscale_app.py`** — **Utility-Scale Hybrid Solar + BESS Streamlit Dashboard**
-   - Front-of-meter solar & storage optimization combining Day-Ahead Arbitrage, FCR (Frequency Containment Reserve), aFRR (automatic Frequency Restoration Reserve), and peak shaving using real 2024 German market data.
-2. **`bess_app.py`** — **Interactive Multi-Market BESS Optimizer**
-   - Streamlit application running Pyomo MILP optimization for battery storage dispatch across multiple revenue streams.
-3. **`bess_forcast_app.py`** — **BESS Optimizer with Rolling XGBoost Forecast**
-   - Advanced Streamlit application integrating machine learning price forecasting (XGBoost) with rolling Pyomo optimization.
-4. **`bess_optimizer_pyomo.py`** — **Headless Pyomo MILP Optimization Script**
-   - Standalone mathematical optimization script leveraging `highspy` solver to compute optimal battery dispatch schedules and export results (`output/bess_optimization_results.csv`).
+| Item | Value |
+| --- | --- |
+| Net revenue | €348 per week |
+| Peak shaving | €234 (peak load 624 kW to 557 kW) |
+| FCR and aFRR capacity fees | €130 |
+| Day-ahead arbitrage | €14 |
+| Battery wear | -€29 |
 
----
+With real forecasts instead of perfect foresight, revenue falls sharply, mostly because load forecast errors reduce or reverse the peak-shaving benefit. Some weeks become negative. `bess_forcast_app.py` shows this gap for any week.
 
-## 🗂️ Project Repository Structure
+## What is included
 
-```text
-european-power-market-analytics/
-├── bess_app.py                 # Interactive Multi-Market BESS Streamlit App
-├── bess_forcast_app.py         # BESS Optimizer + Rolling XGBoost Forecast App
-├── bess_optimizer_pyomo.py     # Standalone Pyomo MILP Optimization Script
-├── utilityscale_app.py         # Utility-Scale Hybrid Solar + BESS Dashboard
-├── data/
-│   ├── Raw_data/               # Raw CSVs, Excel profiles, docs (weather, prices, load)
-│   └── Clean_data/             # Cleaned 15-min master dataset (master_2024.csv)
-├── notebooks/                  # Exploratory Data Analysis Jupyter notebooks
-│   └── 01_exploratory_data_analysis.ipynb
-├── src/                        # Modular helper scripts & EDA summary
-│   └── eda_summary.py
-├── requirements.txt            # Python dependencies
-└── .gitignore                  # Git ignore rules
-```
+| File | Purpose |
+| --- | --- |
+| `bess_optimizer_pyomo.py` | Runs the optimizer for one week and saves results and charts |
+| `bess_app.py` | Streamlit app: choose the week, battery size and prices |
+| `bess_forcast_app.py` | Streamlit app: compares perfect foresight with a day-ahead forecast |
+| `Cleaners/`, `src/` | Data cleaning, merging and summary scripts |
+| `notebooks/` | Exploratory data analysis |
 
----
+## How the model works
 
-## 📋 Data Sources & Description
+- **Optimizer:** Pyomo MILP solved with HiGHS, in 15-minute steps
+- **Revenue:** day-ahead arbitrage, peak shaving, and fixed capacity fees for FCR and aFRR
+- **Battery:** charge and discharge efficiency, state-of-charge band for FCR, wear cost per kWh
+- **Forecast:** XGBoost trained on earlier weeks only, using only values known when day-ahead bids are due
+- **Forecast-based dispatch:** one MILP per day, based on that day's forecast and evaluated against actual prices and load
 
-- **Day-Ahead Electricity Prices (`da_prices_2024.csv`):** EPEX SPOT hourly/15-minute clearing prices for DE/LU and neighboring bidding zones.
-- **Weather & Solar Radiation (`weather_2024.csv`):** Shortwave/direct solar radiation ($W/m^2$) and 2m temperature.
-- **Industrial & Residential Load (`industry_load.csv`, `Reprasentative_Profile_VDEW.xls`):** 15-minute consumption curves across 30 industrial sectors (`LG 01`–`LG 30`) and standard VDEW residential profiles.
-- **Balancing Energy (`balancing_energy_2024.csv`):** Upward/downward activation volumes and balancing prices.
+## Limits
 
----
+- FCR and aFRR power is a fixed reservation. Activation energy is not modelled.
+- Fees and the demand tariff are input assumptions, not market results.
+- Annual values are one week multiplied by 52, so they are only indicative.
+- Day-ahead prices are hourly and repeated for each 15-minute step.
 
-## ⚙️ Installation & Usage
+## Run it
 
-### 1. Clone & Set Up Environment
 ```bash
-git clone https://github.com/your-username/European-Power-Market-Analytics-2024.git
-cd European-Power-Market-Analytics-2024
-
+git clone https://github.com/Kaustubh-DevEnergy/European-Power-Market-Analytics.git
+cd European-Power-Market-Analytics
 python -m venv .venv
-# Activate virtual environment:
 # Windows: .venv\Scripts\activate
 # Mac/Linux: source .venv/bin/activate
-
 pip install -r requirements.txt
-```
 
-### 2. Run the Streamlit Dashboards
-Launch any of the interactive web applications:
-```bash
-streamlit run utilityscale_app.py
-# or
+python bess_optimizer_pyomo.py
 streamlit run bess_app.py
-# or
 streamlit run bess_forcast_app.py
 ```
 
-### 3. Run Headless Optimization via Pyomo
-Execute the MILP optimization model directly in the terminal:
-```bash
-python bess_optimizer_pyomo.py
-```
+Run all commands from the repository folder. Saving the charts needs Google Chrome.
 
----
+## Data
 
-## 📝 License
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+- Day-ahead prices and balancing energy for Germany/Luxembourg, 2024
+- Weather: solar radiation and temperature, 2024
+- Load: 30 industrial load profiles and VDEW standard residential profiles
+
+The data belongs to its original publishers and is not covered by the MIT License.
+
+## License
+
+The code is available under the [MIT License](LICENSE).
