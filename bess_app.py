@@ -23,7 +23,7 @@ warnings.filterwarnings("ignore")
 
 # ─── PAGE CONFIG ──────────────────────────────────────────────────────────────
 st.set_page_config(
-    page_title="BESS Optimizer",
+    page_title=" Multi-Market BESS Optimizer",
     page_icon="🔋",
     layout="wide"
 )
