@@ -1,5 +1,5 @@
 # ═══════════════════════════════════════════════════════════════════════════════
-#  BELECTRIC DEMO — Multi-Market BESS Optimizer
+#  Multi-Market BESS Optimizer
 #  Pyomo MILP | DA Arbitrage + FCR + aFRR + Peak Shaving
 #  Author: Kaustubh Jagtap | Uses real 2024 German market data
 # ═══════════════════════════════════════════════════════════════════════════════
