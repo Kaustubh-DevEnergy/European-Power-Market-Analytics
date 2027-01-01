@@ -20,7 +20,7 @@ warnings.filterwarnings("ignore")
 os.makedirs("output", exist_ok=True)
 
 # ─── CONFIG ───────────────────────────────────────────────────────────────────
-DATA_PATH   = r"C:\Users\kaust\Utility_Project\Data\Clean_data\master_2024.csv"
+DATA_PATH   = "Data/Clean_data/master_2024.csv"
 DEMO_START  = "2024-01-01"
 DEMO_END    = "2024-01-07 23:45"   # 7-day demo (672 timesteps)
 SOLVER_NAME = "highs"              # pip install highspy
@@ -110,7 +110,7 @@ def obj_rule(m):
 
     # Cost: battery cycling degradation
     degradation = sum(
-        DEGRAD_COST * (m.P_ch[t] + m.P_dis[t]) * dt / 1000
+        DEGRAD_COST * (m.P_ch[t] + m.P_dis[t]) * dt
         for t in m.T
     )
     return da_arb + peak_saving + capacity_rev - degradation
@@ -147,13 +147,16 @@ m.dis_bin = pyo.Constraint(m.T, rule=dis_binary)
 
 # 4. Linearised peak demand tracking
 def peak_con(m, t):
-    return m.peak >= m.demand[t] - m.P_dis[t]
+    return m.peak >= m.demand[t] - m.P_dis[t] + m.P_ch[t]
 m.peak_con = pyo.Constraint(m.T, rule=peak_con)
 
 # 5. Cyclic constraint — battery ends where it started
 m.final_soc = pyo.Constraint(
     expr=m.SoC[T-1] == SOC_INIT * BESS_CAP_KWH
 )
+
+# 6. No power in the last step, because no later SoC would record it
+m.last_step = pyo.Constraint(expr=m.P_ch[T-1] + m.P_dis[T-1] == 0)
 
 # ─── SOLVE ────────────────────────────────────────────────────────────────────
 print(f"Solving with {SOLVER_NAME}  ({T} timesteps | {T} binary vars)...")
@@ -174,7 +177,7 @@ print(f"Termination : {results.solver.termination_condition}")
 P_ch_v  = np.array([pyo.value(m.P_ch[t])  for t in range(T)])
 P_dis_v = np.array([pyo.value(m.P_dis[t]) for t in range(T)])
 SoC_v   = np.array([pyo.value(m.SoC[t])   for t in range(T)])
-net_load = load_kw - P_dis_v
+net_load = load_kw - P_dis_v + P_ch_v
 
 # ─── KPIs ─────────────────────────────────────────────────────────────────────
 da_rev_w   = float(sum(da_prices[t]*(P_dis_v[t]-P_ch_v[t])*dt/1000 for t in range(T)))
@@ -183,7 +186,7 @@ peak_after = float(net_load.max())
 peak_sav_w = (peak_before - peak_after) * DEMAND_RATE / 4.33
 fcr_w      = FCR_CAP_FEE  * FCR_PWR_KW
 afrr_w     = AFRR_CAP_FEE * AFRR_PWR_KW
-degrad_w   = float(sum(DEGRAD_COST*(P_ch_v[t]+P_dis_v[t])*dt/1000 for t in range(T)))
+degrad_w   = float(sum(DEGRAD_COST*(P_ch_v[t]+P_dis_v[t])*dt for t in range(T)))
 net_w      = da_rev_w + peak_sav_w + fcr_w + afrr_w - degrad_w
 
 print(f"""
