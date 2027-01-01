@@ -1,7 +1,7 @@
 # ═══════════════════════════════════════════════════════════════════════════════
 #  Utility-Scale Hybrid Solar + BESS Optimizer
 #  Front-of-Meter | MW/MWh | FCR + aFRR + DA Arbitrage
-#  Real 2024: EPEX DA prices + aFRR balancing prices + Kolitzheim solar data
+#  Real 2024: EPEX DA prices + aFRR balancing prices + Northern Bavaria solar data
 #  Author: Kaustubh Jagtap | TH Ingolstadt
 #  v4 — strict walk-forward, seasonal thresholds, clean UI
 # ═══════════════════════════════════════════════════════════════════════════════
